@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblySearchPaths>$(AssemblySearchPaths);../../../Silverpine_Data/Managed;../../../BepInEx/core</AssemblySearchPaths>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Assembly-CSharp;BepInEx;0Harmony;UnityEngine;UnityEngine.CoreModule;Unity.TextMeshPro;UnityEngine.UI;UnityEngine.UIModule">
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

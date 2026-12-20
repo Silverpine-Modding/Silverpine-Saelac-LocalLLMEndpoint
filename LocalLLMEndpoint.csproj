@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Version>1.0.1</Version>
+    <Managed>$(MSBuildProjectDirectory)/../../Silverpine_Data/Managed</Managed>
+    <BepInEx>$(MSBuildProjectDirectory)/../../BepInEx</BepInEx>
+    <AssemblySearchPaths>$(AssemblySearchPaths);$(Managed);$(BepInEx)/core</AssemblySearchPaths>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Assembly-CSharp;BepInEx;0Harmony;Unity.TextMeshPro;UnityEngine;UnityEngine.CoreModule;UnityEngine.UI;UnityEngine.UIModule;UnityEngine.TextRenderingModule;UnityEngine.InputLegacyModule">
+      <Private>false</Private>
+    </Reference>
+    <Compile Remove="Tests/**/*.cs" />
+  </ItemGroup>
+  <Target Name="InstallPlugin" AfterTargets="Build" Condition="'$(SkipPluginInstall)' != 'true'">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(BepInEx)/plugins/LocalLLMEndpoint" />
+  </Target>
+</Project>
