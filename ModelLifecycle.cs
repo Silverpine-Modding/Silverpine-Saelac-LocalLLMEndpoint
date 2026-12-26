@@ -16,12 +16,24 @@ internal static partial class LocalClient
     internal static string ContextWarning => active?.Warning;
     internal static Func<string> KoboldAdminToken;
 
+    // Applying a replacement key keeps the same instance. A switch or exit
+    // may need the new credential before another generation has run.
+    internal static void UpdateActiveKey(Service service, int port, string model, string key)
+    {
+        if (active != null && active.Service == service && active.Port == port && active.Model == model)
+            active.Key = key;
+    }
+
     private sealed class ActiveModel
     {
         internal readonly Service Service;
         internal readonly int Port;
         internal readonly string Model;
         internal string Instance;
+        internal string Key;
+        internal string ManagementId;
+        internal string PendingJob;
+        internal bool Terminal;
         internal bool LoadedByGame;
         internal int RequestedContext;
         internal string Warning;
@@ -76,6 +88,8 @@ internal static partial class LocalClient
         try
         {
             if (old.Service == Service.LMStudio) await ReleaseStudio(old, token);
+            else if (old.Service == Service.Strata) await ReleaseStrata(old, token);
+            else if (old.Service == Service.Unsloth) await ReleaseUnsloth(old, token);
             else if (old.Service == Service.Ollama)
             {
                 async Task<bool> Running()

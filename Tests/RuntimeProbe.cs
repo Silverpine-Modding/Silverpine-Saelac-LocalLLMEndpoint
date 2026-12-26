@@ -65,6 +65,8 @@ public sealed class RuntimeProbe : BaseUnityPlugin
                 local.onClick.Invoke();
                 var overlay = GameObject.Find("Local LLM setup");
                 Require(overlay && overlay.GetComponentsInChildren<TMP_Dropdown>().Length == 2, "setup service and model dropdowns");
+                if (Environment.GetEnvironmentVariable("SILVERPINE_PROBE_PREVIEW") == "1")
+                    await PreviewSelectors(overlay);
                 overlay.GetComponentsInChildren<Button>().Single(b => b.name == "Back").onClick.Invoke();
                 await Task.Yield();
                 DialogBox.Instance.CloseBox();
@@ -89,22 +91,69 @@ public sealed class RuntimeProbe : BaseUnityPlugin
             handler.client = new KoboldClient("http://127.0.0.1:1");
             string[] ports = Environment.GetEnvironmentVariable("SILVERPINE_PROBE_PORTS").Split(',');
             string liveModel = Environment.GetEnvironmentVariable("SILVERPINE_PROBE_MODEL");
-            for (int provider = 0; provider < 3; provider++)
+            Require(service.options.Select(o => o.text).SequenceEqual(new[] { "KoboldCpp", "Ollama", "LM Studio", "Strata", "Unsloth Studio" }), "provider options");
+            var apiKey = panel.Find("API key").GetComponent<TMP_InputField>();
+            for (int host = 0; host < ports.Length; host++)
             {
-                if (ports[provider] == "") continue;
+                if (ports[host] == "") continue;
+                int provider = host == 5 ? 3 : host;
                 service.value = provider;
-                port.text = ports[provider];
+                Require(apiKey.gameObject.activeSelf == (provider >= 3), "optional key visibility");
+                if (host == 5 && liveModel == null)
+                    Require(apiKey.text == "fixture-3" && port.text == ports[3], "restore saved Strata endpoint");
+                port.text = ports[host];
+                if (provider >= 3 && liveModel == null)
+                {
+                    Require(apiKey.contentType == TMP_InputField.ContentType.Password, "key masked");
+                    Require(apiKey.text == "", "no credential copied to a different port");
+                    apiKey.text = "fixture-" + host;
+                    apiKey.onEndEdit.Invoke(apiKey.text);
+                }
                 port.onEndEdit.Invoke(port.text);
-                var until = DateTime.UtcNow.AddSeconds(15);
+                var status = Traverse.Create(panel.GetComponent("LocalSettingsPanel")).Field("status").GetValue<TMP_Text>();
+                if (Environment.GetEnvironmentVariable("SILVERPINE_PROBE_AUTH") == "1")
+                {
+                    await WaitFor(() => status.text.Contains("401"), "API authentication error");
+                    Require(!apply.interactable && status.text.Contains("API key"), "key required before apply");
+                    File.WriteAllText(result, "PASS - API key challenge displayed in Silverpine");
+                    return;
+                }
+                var until = DateTime.UtcNow.AddSeconds(25);
                 while (models.options.Count < 2 && DateTime.UtcNow < until) await Task.Delay(30);
-                string expected = string.IsNullOrEmpty(liveModel) ? "test-model" : liveModel;
+                string expected = string.IsNullOrEmpty(liveModel) ? (host == 4 ? "test-model:IQ4_XS" : "test-model") : liveModel;
                 int index = models.options.FindIndex(o => o.text == expected);
                 Require(index > 0 && (liveModel != null || models.options.Count == 2),
                     $"provider {provider} discovery: " + string.Join(" / ", panel.GetComponentsInChildren<TMP_Text>().Select(t => t.text)));
+                bool render = Environment.GetEnvironmentVariable("SILVERPINE_PROBE_PREVIEW") == "1";
+                if (render)
+                {
+                    await Task.Yield();
+                    service.captionText.ForceMeshUpdate();
+                    port.textComponent.ForceMeshUpdate();
+                    Require(service.captionText.textInfo.characterCount >= service.options[provider].text.Length &&
+                        port.textComponent.textInfo.characterCount >= port.text.Length, "inline service and port text");
+                    if (host == 0)
+                    {
+                        service.Show();
+                        await Task.Yield();
+                        CheckDropdown(service);
+                        service.Hide();
+                        await Task.Yield();
+                    }
+                }
                 models.Show();
+                if (render)
+                {
+                    await Task.Yield();
+                    CheckDropdown(models);
+                }
                 models.value = index;
                 models.Hide();
-                var status = Traverse.Create(panel.GetComponent("LocalSettingsPanel")).Field("status").GetValue<TMP_Text>();
+                if (Environment.GetEnvironmentVariable("SILVERPINE_PROBE_DISCOVERY") == "1")
+                {
+                    File.WriteAllText(result, "PASS - live model discovery: " + expected);
+                    return;
+                }
                 if (liveModel == null)
                 {
                     refresh.onClick.Invoke();
@@ -165,10 +214,20 @@ public sealed class RuntimeProbe : BaseUnityPlugin
                             };
                             string suffix = (await handler.client.Generate(dialogue)).results.Single().text;
                             Require(suffix == "waves*", "prefill, leading newline and extra speaker stop");
+                            await VerifyParagraphs(handler);
+                            await VerifyExtras(handler, provider, expected);
                             if (provider == 2)
                             {
                                 Require(await Ask(handler, "Cache hit") == "cached", "cached LM Studio instance");
                                 Require(await Ask(handler, "After eviction") == "recovered", "recover evicted instance");
+                            }
+                            if (provider == 4)
+                            {
+                                apiKey.text = "rotated-4";
+                                apiKey.onEndEdit.Invoke(apiKey.text);
+                                await WaitFor(() => apply.interactable, "replacement API key");
+                                apply.onClick.Invoke();
+                                await WaitFor(() => status.text.StartsWith("Applied"), "apply replacement key");
                             }
                         }
                     }
@@ -177,8 +236,8 @@ public sealed class RuntimeProbe : BaseUnityPlugin
                         int number = await handler.GenerateSimple_IntQuestion("What is three plus four?", "integer", -1);
                         Require(number == 7, $"in-game command response was {number}");
                         using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
-                        string path = new[] { "api/extra/true_max_context_length", "api/ps", "api/v1/models" }[provider];
-                        File.WriteAllText(result + ".host.json", await http.GetStringAsync($"http://127.0.0.1:{ports[provider]}/{path}"));
+                        string path = new[] { "api/extra/true_max_context_length", "api/ps", "api/v1/models", "v1/models", "v1/models", "v1/status" }[host];
+                        File.WriteAllText(result + ".host.json", await http.GetStringAsync($"http://127.0.0.1:{ports[host]}/{path}"));
                     }
                 }
             }
@@ -186,8 +245,8 @@ public sealed class RuntimeProbe : BaseUnityPlugin
             Require(!panel.gameObject.activeSelf && __instance.useAPIModel, "switch back to OpenRouter");
             var client = AccessTools.TypeByName("Silverpine.LocalLLM.LocalClient");
             await WaitFor(() => !(bool)AccessTools.Property(client, "HasModel").GetValue(null), "automatic release on switching out", 55);
-            File.WriteAllText(result, liveModel == null ? "PASS - startup, settings, provider handoff, context edits, dialogue, cache recovery and unload"
-                : $"PASS - real {liveModel}, 16384-token budget and Silverpine parsed the generated command result as 7");
+            File.WriteAllText(result, liveModel == null ? "PASS - both Modding Tools menus, profile persistence, prompt placement, web search isolation, commands, context, provider handoff and unload"
+                : $"PASS - server handled {liveModel}, 16384-token budget and Silverpine parsed the command result as 7");
         }
         catch (Exception ex) { File.WriteAllText(result, "FAIL - " + ex); }
         finally
@@ -212,6 +271,254 @@ public sealed class RuntimeProbe : BaseUnityPlugin
     {
         var gen = new GenParams(NeuralNPC.USER_TAG + question + NeuralNPC.ASSISTANT_TAG);
         return (await handler.client.Generate(gen)).results.Single().text;
+    }
+
+    private static Transform OpenExtras(bool inventory, out object session)
+    {
+        string id = "saelac.silverpine.localllmendpoint.tools." + (inventory ? "game" : "main");
+        var menu = AccessTools.TypeByName("Silverpine.ModdingTools." + (inventory ? "InventoryModTools" : "ModdingToolsMenu"));
+        var entries = (System.Collections.IDictionary)AccessTools.Field(menu, "Entries").GetValue(null);
+        Require(entries.Contains(id), "Local LLM Extras registered in " + menu.Name);
+        var entry = Traverse.Create(entries[id]);
+        Require(entry.Field("Label").GetValue<string>() == "Local LLM Extras", "menu label");
+        var type = AccessTools.TypeByName("Silverpine.ModdingTools.ModToolSession");
+        session = AccessTools.Constructor(type, new[] { typeof(string), typeof(Action) })
+            .Invoke(new object[] { id, (Action)(() => { }) });
+        entry.Field("Open").GetValue<Delegate>().DynamicInvoke(null, session);
+        return GameObject.Find("Local LLM Extras").transform.Find("Dialogue options");
+    }
+
+    private static async Task VerifyParagraphs(InferenceServerSetupHandler handler)
+    {
+        async Task Check(string question, string expected, bool dialogue = true, string prefill = "")
+        {
+            var gen = new GenParams(NeuralNPC.USER_TAG + question + NeuralNPC.ASSISTANT_TAG + prefill)
+            {
+                isDialog = dialogue,
+                stop_sequence = new[] { "<user>", "<assistant>", "Player:", "SYSTEM:", "Alex:", "\n", "\r\n" }
+            };
+            string output = (await handler.client.Generate(gen)).results.Single().text;
+            Require(output == expected && output.Trim().Split('\n')[0] == expected, question + " got " + output);
+            Require(gen.stop_sequence.Contains("\n"), "keep caller's stops for retries");
+        }
+        await Check("Split opening", "*The keeper sets the ledger down and looks up from her desk.* \"What brings you here?\"");
+        await Check("Prefilled action", "nods* “Come in.”", prefill: "Kay: *");
+        await Check("Plain speech", "Kay: *turns* Good morning.");
+        await Check("Next speaker", "*waits*");
+        await Check("Already spoken", "*waves* Hello.");
+        await Check("Single action", "*nods*");
+        await Check("Command lines", "7", false);
+    }
+
+    private static async Task VerifyExtras(InferenceServerSetupHandler handler, int provider, string expected)
+    {
+        const string custom = "Be concise.\nKeep \"quotes\" & <tags>.";
+        var panel = OpenExtras(false, out object session);
+        Button Control(string name) => panel.Find(name).GetComponent<Button>();
+        void Click(string name)
+        {
+            var button = Control(name);
+            Require(button.interactable, name + " should be available");
+            button.onClick.Invoke();
+        }
+        TMP_InputField Editor() => panel.Find("Custom prompt").GetComponent<TMP_InputField>();
+        async Task Check(string question, bool story = true, string grammar = "")
+        {
+            var gen = new GenParams((story ? NeuralNPC.SYSTEM_TAG + "Story" : "") +
+                NeuralNPC.USER_TAG + question + NeuralNPC.ASSISTANT_TAG, grammar) { isDialog = true };
+            gen.stop_sequence = new[] { "\n", "Eve:" };
+            string want = provider == 4 && question == "Prepend test" ? "*looks up* \"Good morning.\"" :
+                grammar == "" ? "verified" : "7";
+            Require((await handler.client.Generate(gen)).results.Single().text == want, question);
+        }
+        await Task.Yield();
+        Require(panel.Find("Model").GetComponent<TMP_Text>().text == expected, "active model in extras");
+        Require(Editor().text == "" && !Control("Apply").interactable, "extras disabled by default");
+        Require(Control("Ask every time").interactable == (provider == 4), "only Unsloth can opt in");
+        if (provider == 0)
+        {
+            Click("Unsloth Studio");
+            Require(!Editor().interactable && !Control("Ask every time").interactable, "no saved model");
+            Click("KoboldCpp");
+        }
+        else
+        {
+            Click("KoboldCpp");
+            Require(Editor().interactable && !Control("Ask every time").interactable, "browse another service");
+            Click(new[] { "KoboldCpp", "Ollama", "LM Studio", "Strata", "Unsloth Studio" }[provider]);
+        }
+        Editor().text = custom;
+        Require(!Control("KoboldCpp").interactable, "protect unsaved edits on switch");
+        Click("Prepend");
+        if (provider == 4) Click("Ask every time");
+        Click("Apply");
+        Require(panel.Find("Status").GetComponent<TMP_Text>().text.StartsWith("Saved"), "save extras");
+        var turn = Check("Prepend test");
+        if (provider == 4)
+        {
+            await ReviewSearch(turn, "Silverpine weather <today> & tomorrow", "Allow once", "query");
+            await ReviewSearch(turn, "https://example.invalid/weather?a=1&b=2", "Deny", "url");
+            await ReviewSearch(turn, "Next question", null, null);
+        }
+        await turn;
+        await Check("No system", false);
+        await Check("Structured", true, "root ::= \"7\"");
+        Require(await Ask(handler, "Plain command") == "verified", "non-dialogue bypasses extras");
+        Click("Close");
+        Require(Traverse.Create(session).Property("IsClosed").GetValue<bool>(), "menu session closed");
+        await Task.Yield();
+        var profile = AccessTools.TypeByName("Silverpine.LocalLLM.DialogueProfile");
+        AccessTools.Method(profile, "Load").Invoke(null, null);
+        var host = Enum.ToObject(AccessTools.TypeByName("Silverpine.LocalLLM.Service"), provider);
+        if (provider == 4)
+        {
+            var old = AccessTools.Method(profile, "Find").Invoke(null, new object[] {host, "legacy-enabled"});
+            Require(Traverse.Create(old).Property("Search").GetValue().ToString() == "Ask", "old enabled profile asks each time");
+        }
+        var other = AccessTools.Method(profile, "Find").Invoke(null, new object[] {host, "another-model"});
+        Require(Traverse.Create(other).Property("Prompt").GetValue<string>() == "" &&
+            !Traverse.Create(other).Property("WebSearch").GetValue<bool>(), "separate model settings");
+        panel = OpenExtras(true, out session);
+        await Task.Yield();
+        Require(Editor().text == custom, "inventory sees saved multiline prompt");
+        if (provider == 4 && Environment.GetEnvironmentVariable("SILVERPINE_PROBE_PREVIEW") == "1")
+        {
+            await Preview(panel.GetComponentInParent<Canvas>());
+        }
+        Click("Reset to defaults");
+        Click("Revert");
+        Require(Editor().text == custom, "revert keeps saved prompt");
+        Click("Disabled");
+        if (provider == 4) Click("Always allow");
+        Click("Apply");
+        await Check("Search only");
+        Click("Append");
+        if (provider == 4) Click("Off");
+        Click("Apply");
+        await Check("Append test");
+        Click("Reset to defaults");
+        Click("Apply");
+        await Check("Reset test");
+        ((IDisposable)session).Dispose();
+        await Task.Yield();
+        Require(!GameObject.Find("Local LLM Extras"), "framework cleanup removes overlay");
+    }
+
+    private static async Task ReviewSearch(Task turn, string expected, string choice, string previewName)
+    {
+        GameObject dialog = null;
+        await WaitFor(() => turn.IsCompleted || (dialog = GameObject.Find("Local LLM web approval")), "waiting for " + expected);
+        if (turn.IsCompleted) { await turn; throw new Exception("No approval window"); }
+        await Task.Yield();
+        var value = dialog.GetComponentsInChildren<TMP_Text>().Single(t => t.name == "Request");
+        Require(value.text == expected && !value.richText && !value.isTextOverflowing, "exact approval details");
+        if (previewName != null && Environment.GetEnvironmentVariable("SILVERPINE_PROBE_PREVIEW") == "1")
+            await Preview(dialog.GetComponent<Canvas>(), previewName);
+        if (choice != null)
+            dialog.GetComponentsInChildren<Button>().Single(b => b.name == choice).onClick.Invoke();
+        else Destroy(dialog);
+        await Task.Yield();
+    }
+
+    private static async Task PreviewSelectors(GameObject overlay)
+    {
+        var panel = overlay.transform.Find("Local LLM settings");
+        var service = panel.Find("Service").GetComponent<TMP_Dropdown>();
+        var model = panel.Find("Model").GetComponent<TMP_Dropdown>();
+        var canvas = overlay.GetComponent<Canvas>();
+        await WaitFor(() => model.interactable, "setup models");
+        await Preview(canvas, "closed");
+        service.alphaFadeSpeed = 0;
+        service.Show();
+        await Preview(canvas, "service");
+        CheckDropdown(service);
+        Require(model.captionText.textInfo.characterCount > 0, "visible model caption");
+        service.Hide();
+        await Task.Yield();
+        model.alphaFadeSpeed = 0;
+        model.Show();
+        await Preview(canvas, "model");
+        CheckDropdown(model);
+        model.Hide();
+        await Task.Yield();
+        await CheckInput(panel.Find("Port").GetComponent<TMP_InputField>());
+        service.value = 4;
+        var key = panel.Find("API key").GetComponent<TMP_InputField>();
+        key.SetTextWithoutNotify(new string('k', 128));
+        await CheckInput(key);
+        Require(!key.textComponent.text.Contains("kk"), "hide key during selection");
+        await Preview(canvas, "key");
+    }
+
+    private static void CheckDropdown(TMP_Dropdown dropdown)
+    {
+        Require(dropdown.captionText.textInfo.characterCount > 0, dropdown.name + " caption clipped");
+        var rows = dropdown.GetComponentsInChildren<Toggle>();
+        Require(rows.Length == dropdown.options.Count, dropdown.name + " rows");
+        foreach (var row in rows)
+        {
+            var label = row.GetComponentInChildren<TMP_Text>();
+            Require(label.textInfo.characterCount > 0 && !label.isTextOverflowing, dropdown.name + " label clipped");
+        }
+    }
+
+    private static async Task CheckInput(TMP_InputField input)
+    {
+        string original = input.text;
+        input.Select();
+        input.ActivateInputField();
+        await WaitFor(() => input.isFocused, "focus " + input.name);
+        input.selectionStringAnchorPosition = original.Length;
+        input.selectionStringFocusPosition = 0;
+        input.ForceLabelUpdate();
+        await Task.Yield();
+        Canvas.ForceUpdateCanvases();
+        Require(input.textComponent.textInfo.characterCount >= original.Length, "input selection geometry " + input.name);
+        input.text = "7";
+        await Task.Yield();
+        input.text = original;
+        input.DeactivateInputField();
+        await Task.Yield();
+    }
+
+    // Batch mode has no screen back buffer. Render just the temporary menu.
+    private static async Task Preview(Canvas canvas, string name = "preview")
+    {
+        var camera = new GameObject("Test camera").AddComponent<Camera>();
+        camera.enabled = false;
+        camera.orthographic = true;
+        camera.clearFlags = CameraClearFlags.SolidColor;
+        camera.backgroundColor = Color.gray;
+        var target = RenderTexture.GetTemporary(1440, 810, 24);
+        var pixels = new Texture2D(target.width, target.height, TextureFormat.RGB24, false);
+        try
+        {
+            camera.targetTexture = target;
+            camera.transform.position = new Vector3(9000, 9000, -50);
+            canvas.renderMode = RenderMode.ScreenSpaceCamera;
+            canvas.worldCamera = camera;
+            canvas.planeDistance = 5;
+            for (int i = 0; i < 3; i++) await Task.Yield();
+            Canvas.ForceUpdateCanvases();
+            var previous = RenderTexture.active;
+            try
+            {
+                camera.Render();
+                RenderTexture.active = target;
+                pixels.ReadPixels(new Rect(0, 0, target.width, target.height), 0, 0);
+                File.WriteAllBytes(result + "." + name + ".png", pixels.EncodeToPNG());
+            }
+            finally { RenderTexture.active = previous; }
+        }
+        finally
+        {
+            canvas.worldCamera = null;
+            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            camera.targetTexture = null;
+            Destroy(camera.gameObject);
+            Destroy(pixels);
+            RenderTexture.ReleaseTemporary(target);
+        }
     }
 
     private static async Task VerifySaved(MineButton selector)

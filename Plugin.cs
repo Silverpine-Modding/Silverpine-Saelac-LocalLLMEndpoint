@@ -7,14 +7,17 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using TMPro;
 using UnityEngine;
 
+[assembly: InternalsVisibleTo("LocalLLMEndpoint.Tools")]
+
 namespace Silverpine.LocalLLM;
 
-[BepInPlugin(Id, "Local LLM Endpoint", "1.0.1")]
+[BepInPlugin(Id, "Local LLM Endpoint", "1.3.1")]
 [BepInDependency(NovelAI, BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency("renegadex.silverpine.adaptivellmcontext", BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BaseUnityPlugin
@@ -22,11 +25,12 @@ public sealed class Plugin : BaseUnityPlugin
     internal const string Id = "saelac.silverpine.localllmendpoint";
     internal const string NovelAI = "com.silverpine.novelai-endpoint";
     internal const string Option = "Local LLM";
-    internal static readonly string[] Names = { "KoboldCpp", "Ollama", "LM Studio" };
+    internal static readonly string[] Names = { "KoboldCpp", "Ollama", "LM Studio", "Strata", "Unsloth Studio" };
     internal static ConfigEntry<bool> Selected;
     internal static ConfigEntry<Service> Provider;
     internal static readonly ConfigEntry<int>[] Ports = new ConfigEntry<int>[Names.Length];
     internal static readonly ConfigEntry<string>[] Models = new ConfigEntry<string>[Names.Length];
+    internal static readonly ConfigEntry<string>[] Keys = new ConfigEntry<string>[Names.Length];
     private static ConfigFile file;
     private static ManualLogSource log;
     // Serialize the configuration commit with generation and unload. A turn queued
@@ -35,6 +39,7 @@ public sealed class Plugin : BaseUnityPlugin
     private static InferenceServerSetupHandler localSession;
     private static InferenceServerSetupHandler bundledSession;
     private static CancellationTokenSource startup;
+    private static CancellationTokenSource approval;
     private static int sessionNumber;
     private static string lastNotice;
     private static Task modelWork = Task.CompletedTask;
@@ -52,12 +57,14 @@ public sealed class Plugin : BaseUnityPlugin
         if (!Enum.IsDefined(typeof(Service), Provider.Value)) Provider.Value = Service.KoboldCpp;
         var adminToken = file.Bind("KoboldCpp", "Admin password", "", "Optional password for the local KoboldCpp admin API.");
         LocalClient.KoboldAdminToken = () => adminToken.Value;
-        int[] defaults = { 5001, 11434, 1234 };
+        int[] defaults = { 5001, 11434, 1234, 47831, 8888 };
         for (int i = 0; i < Names.Length; ++i)
         {
             Ports[i] = file.Bind(Names[i], "Port", defaults[i], new ConfigDescription(
                 "Port on 127.0.0.1.", new AcceptableValueRange<int>(1, 65535)));
             Models[i] = file.Bind(Names[i], "Model", "", "Model identifier advertised by this service.");
+            if (LocalClient.SupportsKey((Service)i))
+                Keys[i] = file.Bind(Names[i], "API key", "", "Optional local API key for the saved port. Stored in plain text.");
         }
         var harmony = Harmony.CreateAndPatchAll(typeof(Plugin), Id);
         var budget = Type.GetType("SilverpineMods.AdaptiveLLMContext.ContextBudget, AdaptiveLLMContext", false);
@@ -68,37 +75,44 @@ public sealed class Plugin : BaseUnityPlugin
         Logger.LogInfo("Local LLM Endpoint loaded.");
     }
 
-    internal static async Task Apply(Service service, int port, string model)
+    internal static async Task Apply(Service service, int port, string model, string key)
     {
         await ModelGate.WaitAsync();
         try
         {
             if (service == Service.Ollama) await LocalClient.ValidateOllama(port, model, CancellationToken.None);
+            if (LocalClient.SupportsKey(service) &&
+                !(await LocalClient.ListModels(service, port, CancellationToken.None, key)).Contains(model))
+                throw new InvalidOperationException("The model is no longer available. Refresh the model list.");
             if (LocalClient.HasModel)
             {
                 modelWork = Task.Run(() => LocalClient.ReleaseExcept(service, port, model));
                 await modelWork;
             }
-            SaveSelection(service, port, model);
+            SaveSelection(service, port, model, key);
+            LocalClient.UpdateActiveKey(service, port, model, key);
             lastNotice = null;
             UpdateLabel();
         }
         finally { ModelGate.Release(); }
     }
 
-    private static void SaveSelection(Service service, int port, string model)
+    private static void SaveSelection(Service service, int port, string model, string key)
     {
         int index = (int)service;
         Service previous = Provider.Value;
         int oldPort = Ports[index].Value;
         string oldModel = Models[index].Value;
-        if (oldPort == port && oldModel == model && previous == service) return;
+        var entry = Keys[index];
+        string oldKey = entry?.Value;
+        if (oldPort == port && oldModel == model && previous == service && oldKey == key) return;
         bool autoSave = file.SaveOnConfigSet;
         file.SaveOnConfigSet = false;
         try
         {
             Ports[index].Value = port;
             Models[index].Value = model;
+            if (entry != null) entry.Value = key;
             Provider.Value = service;
             file.Save();
         }
@@ -106,6 +120,7 @@ public sealed class Plugin : BaseUnityPlugin
         {
             Ports[index].Value = oldPort;
             Models[index].Value = oldModel;
+            if (entry != null) entry.Value = oldKey;
             Provider.Value = previous;
             throw;
         }
@@ -146,6 +161,7 @@ public sealed class Plugin : BaseUnityPlugin
                 if (leaving)
                 {
                     sessionNumber++;
+                    approval?.Cancel();
                     startup?.Cancel();
                     _ = ReleaseLocalModel();
                 }
@@ -169,6 +185,7 @@ public sealed class Plugin : BaseUnityPlugin
 
     private static void ReleaseAtExit()
     {
+        approval?.Cancel();
         startup?.Cancel();
         Task previous = modelWork;
         if (previous.IsCompleted && !LocalClient.HasModel) return;
@@ -249,12 +266,26 @@ public sealed class Plugin : BaseUnityPlugin
             int i = (int)service;
             int port = Ports[i].Value;
             string model = Models[i].Value;
+            string key = Keys[i]?.Value;
             // The game parser reads Unity's active role tags. Only plain data and
             // HTTP work cross to the worker, including JSON for long NPC histories.
             var messages = parsed.ConvertAll(m => new LocalClient.Message(m.role.ToString(), m.content));
+            // Choose extras only after any pending host switch. Never edit the
+            // game's prompt or history, or decorate a structured reply.
+            SearchMode search = SearchMode.Off;
+            bool dialogue = generation.isDialog && string.IsNullOrEmpty(generation.grammar);
+            if (dialogue && messages.Count > 0)
+            {
+                var profile = DialogueProfile.Find(service, model);
+                profile.AddInstructions(messages);
+                if (service == Service.Unsloth) search = profile.Search;
+            }
+            using var cancel = search == SearchMode.Ask ? new CancellationTokenSource(TimeSpan.FromMinutes(5)) : null;
+            approval = cancel;
+            CancellationToken token = cancel?.Token ?? CancellationToken.None;
             Task<string> completion = Task.Run(() => LocalClient.Complete(service, port, model, messages,
                 generation.max_context_length, generation.max_length, generation.top_k == 1 ? 0 : generation.temperature,
-                generation.top_p, generation.grammar, generation.stop_sequence, generation.useReasoning));
+                generation.top_p, generation.grammar, generation.stop_sequence, generation.useReasoning, key, dialogue, search, token));
             modelWork = completion;
             string text = await completion;
             Notice(LocalClient.ContextWarning);
@@ -265,7 +296,7 @@ public sealed class Plugin : BaseUnityPlugin
             });
             return result;
         }
-        finally { ModelGate.Release(); }
+        finally { approval = null; ModelGate.Release(); }
     }
 
     private static void ContextDescription(ref string __result)
@@ -276,6 +307,8 @@ public sealed class Plugin : BaseUnityPlugin
         {
             Service.Ollama => "Ollama applies the selected context to each new chat request.",
             Service.LMStudio => "LM Studio applies the context when loading a model. Silverpine reloads its own instance after an edit. Resize preloaded instances in LM Studio.",
+            Service.Strata => "Strata controls the model window. Silverpine uses the edited budget for history. Set a large enough context in Strata.",
+            Service.Unsloth => "Unsloth Studio uses the edited context when Silverpine loads a model. Resize preloaded models in Unsloth Studio.",
             _ => "KoboldCpp uses the selected context up to its allocated size. Increase the host's context size to use a larger window."
         };
     }
@@ -304,7 +337,7 @@ public sealed class Plugin : BaseUnityPlugin
                 DialogBox.Instance.DisplayLoadingNoDialog();
                 try
                 {
-                    ids = await LocalClient.ListModels(service, Ports[i].Value, attempt.Token);
+                    ids = await LocalClient.ListModels(service, Ports[i].Value, attempt.Token, Keys[i]?.Value);
                     if (service == Service.Ollama && ids.Contains(saved))
                         await LocalClient.ValidateOllama(Ports[i].Value, saved, attempt.Token);
                 }

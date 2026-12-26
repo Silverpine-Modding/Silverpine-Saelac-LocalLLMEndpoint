@@ -15,9 +15,10 @@ internal sealed class LocalSettingsPanel : MonoBehaviour
     private TMP_DefaultControls.Resources skin;
     private TMP_FontAsset font;
     private TMP_Dropdown service, model;
-    private TMP_InputField port;
-    private Button apply;
-    private TMP_Text status;
+    private TMP_InputField port, apiKey;
+    private Button apply, back;
+    private TMP_Text status, keyLabel;
+    private string DraftKey => LocalClient.SupportsKey(DraftService) ? apiKey.text.Trim() : null;
     private Action onApplied;
     private string initialMessage;
     private List<string> initialModels;
@@ -42,7 +43,8 @@ internal sealed class LocalSettingsPanel : MonoBehaviour
             typeof(CanvasScaler), typeof(GraphicRaycaster), typeof(Image));
         var canvas = overlay.GetComponent<Canvas>();
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-        canvas.sortingOrder = 30000;
+        // TMP puts its popup at 30000 and the click blocker at 29999.
+        canvas.sortingOrder = 29000;
         var scaler = overlay.GetComponent<CanvasScaler>();
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
         scaler.referenceResolution = new Vector2(800, 600);
@@ -94,14 +96,16 @@ internal sealed class LocalSettingsPanel : MonoBehaviour
         service = Dropdown("Service", 0, y, 215);
         service.AddOptions(new List<string>(Plugin.Names));
         Label("Port", 222, y, 60, 32);
-        var input = Place(TMP_DefaultControls.CreateInputField(skin), "Port", 280, y, 120, 32);
-        port = input.GetComponent<TMP_InputField>();
+        port = Input("Port", 280, y, 120);
         port.contentType = TMP_InputField.ContentType.IntegerNumber;
         port.characterLimit = 5;
-        port.customCaretColor = true;
-        port.caretColor = Ink;
         model = Dropdown("Model", 0, y + 38, 300);
         MakeButton("Refresh", 306, y + 38, 94, RefreshModels);
+        keyLabel = Label("API key", 0, y + 76, 86, 32);
+        apiKey = Input("API key", 90, y + 76, 310);
+        apiKey.contentType = TMP_InputField.ContentType.Password;
+        apiKey.characterLimit = 1024;
+        if (apiKey.placeholder is TMP_Text hint) hint.text = "Optional, saved in config";
         status = Label("", 0, y + 72, 400, 40);
         status.fontSize = 15;
         status.enableAutoSizing = true;
@@ -109,16 +113,27 @@ internal sealed class LocalSettingsPanel : MonoBehaviour
         status.fontSizeMax = 15;
         status.enableWordWrapping = true;
         apply = MakeButton(cancel == null ? "Apply" : "Use model", 0, y + 114, 166, Save);
-        if (cancel != null) MakeButton(cancelLabel, 174, y + 114, 226, cancel);
+        if (cancel != null) back = MakeButton(cancelLabel, 174, y + 114, 226, cancel);
         service.onValueChanged.AddListener(_ => LoadService());
         port.onValueChanged.AddListener(text =>
         {
+            // Never send a saved credential to a different port during discovery.
+            int i = (int)DraftService;
+            apiKey.SetTextWithoutNotify(ValidPort(out int n) && n == Plugin.Ports[i].Value ? Plugin.Keys[i]?.Value ?? "" : "");
             CancelDiscovery();
             if (!portChanged) ClearModels();
             portChanged = true;
             status.text = ValidPort(out _) ? "Finish editing the port to list models." : "Enter a port from 1 to 65535.";
         });
         port.onEndEdit.AddListener(_ => { if (portChanged && isActiveAndEnabled) RefreshModels(); });
+        apiKey.onValueChanged.AddListener(_ =>
+        {
+            CancelDiscovery();
+            if (!portChanged) ClearModels();
+            portChanged = true;
+            status.text = "Finish editing the API key to list models.";
+        });
+        apiKey.onEndEdit.AddListener(_ => { if (portChanged && isActiveAndEnabled) RefreshModels(); });
         model.onValueChanged.AddListener(index =>
         {
             apply.interactable = index > 0 && index <= ids.Count;
@@ -141,11 +156,26 @@ internal sealed class LocalSettingsPanel : MonoBehaviour
             text.color = Ink;
             text.richText = false;
             text.enableWordWrapping = false;
-            text.overflowMode = TextOverflowModes.Ellipsis;
         }
         var image = go.GetComponent<Image>();
         if (image) image.color = Surface;
         return go;
+    }
+
+    private TMP_InputField Input(string name, int x, int y, int width)
+    {
+        var field = Place(TMP_DefaultControls.CreateInputField(skin), name, x, y, width, 32)
+            .GetComponent<TMP_InputField>();
+        // The viewport clips and scrolls the text. Ellipsis removes characters
+        // that TMP_InputField needs to position the caret and draw selections.
+        field.textViewport.offsetMin = new Vector2(10, 2);
+        field.textViewport.offsetMax = new Vector2(-10, -2);
+        field.textComponent.overflowMode = TextOverflowModes.Overflow;
+        field.textComponent.alignment = TextAlignmentOptions.MidlineLeft;
+        field.richText = false;
+        field.customCaretColor = true;
+        field.caretColor = Ink;
+        return field;
     }
 
     private TMP_Dropdown Dropdown(string name, int x, int y, int width)
@@ -153,8 +183,21 @@ internal sealed class LocalSettingsPanel : MonoBehaviour
         var go = Place(TMP_DefaultControls.CreateDropdown(skin), name, x, y, width, 32);
         var dropdown = go.GetComponent<TMP_Dropdown>();
         dropdown.ClearOptions();
+        // TMP's default caption and rows leave only 19 and 17 units for
+        // text. Give Silverpine's font a full line before clipping long IDs.
+        dropdown.captionText.rectTransform.offsetMin = new Vector2(10, 1);
+        dropdown.captionText.rectTransform.offsetMax = new Vector2(-26, -1);
+        dropdown.captionText.overflowMode = TextOverflowModes.Ellipsis;
+        dropdown.itemText.overflowMode = TextOverflowModes.Ellipsis;
+        dropdown.itemText.rectTransform.offsetMin = new Vector2(22, 1);
+        dropdown.itemText.rectTransform.offsetMax = new Vector2(-8, -1);
         dropdown.template.GetComponent<Image>().color = Surface;
         var toggle = dropdown.template.GetComponentInChildren<Toggle>(true);
+        var row = (RectTransform)toggle.transform;
+        row.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, 30);
+        ((RectTransform)row.parent).SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, 34);
+        dropdown.template.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, 154);
+        toggle.graphic.rectTransform.sizeDelta = new Vector2(8, 16);
         ((Image)toggle.targetGraphic).color = Surface;
         ((Image)toggle.graphic).color = new Color(0.45f, 0.78f, 0.61f);
         var arrow = go.transform.Find("Arrow");
@@ -178,6 +221,7 @@ internal sealed class LocalSettingsPanel : MonoBehaviour
         text.text = value;
         text.raycastTarget = false;
         text.alignment = TextAlignmentOptions.MidlineLeft;
+        text.overflowMode = TextOverflowModes.Ellipsis;
         return text;
     }
 
@@ -202,6 +246,17 @@ internal sealed class LocalSettingsPanel : MonoBehaviour
         portChanged = false;
         ClearModels();
         port.SetTextWithoutNotify(Plugin.Ports[(int)DraftService].Value.ToString(CultureInfo.InvariantCulture));
+        bool showKey = LocalClient.SupportsKey(DraftService);
+        apiKey.SetTextWithoutNotify(Plugin.Keys[(int)DraftService]?.Value ?? "");
+        apiKey.gameObject.SetActive(showKey);
+        keyLabel.gameObject.SetActive(showKey);
+        int offset = (back ? 30 : 0) + (showKey ? 38 : 0);
+        var layout = GetComponent<LayoutElement>();
+        layout.preferredHeight = layout.minHeight = 148 + offset;
+        ((RectTransform)transform).SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, layout.preferredHeight);
+        status.rectTransform.anchoredPosition = new Vector2(0, -72 - offset);
+        ((RectTransform)apply.transform).anchoredPosition = new Vector2(0, -114 - offset);
+        if (back) ((RectTransform)back.transform).anchoredPosition = new Vector2(174, -114 - offset);
         if (initialModels != null)
         {
             ShowModels(initialModels, Plugin.Models[(int)DraftService].Value);
@@ -243,7 +298,7 @@ internal sealed class LocalSettingsPanel : MonoBehaviour
         status.text = $"Looking for models on port {number}…";
         try
         {
-            var found = await LocalClient.ListModels(provider, number, request.Token);
+            var found = await LocalClient.ListModels(provider, number, request.Token, DraftKey);
             if (!this || discovery != request) return;
             int i = (int)provider;
             string saved = Plugin.Ports[i].Value == number ? Plugin.Models[i].Value : "";
@@ -288,7 +343,7 @@ internal sealed class LocalSettingsPanel : MonoBehaviour
         status.text = "Applying model settings…";
         try
         {
-            await Plugin.Apply(provider, number, name);
+            await Plugin.Apply(provider, number, name, DraftKey);
             if (!this || !isActiveAndEnabled) return;
             status.text = $"Applied {Plugin.Names[(int)provider]} on port {number}.";
             onApplied?.Invoke();
