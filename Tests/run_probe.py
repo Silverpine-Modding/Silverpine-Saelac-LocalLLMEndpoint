@@ -22,11 +22,11 @@ plugins.mkdir()
 saved = sys.argv[1:] in (["--standalone"], ["--conflict"])
 preview = sys.argv[1:] == ["--preview"]
 if sys.argv[1:] != ["--standalone"]:
-    shutil.copy2(tests.parent / "Tools/bin/Release/netstandard2.1/LocalLLMEndpoint.Tools.dll", plugins)
     for name in ("ModdingTools/ModdingTools.dll", "ModdingTools/Newtonsoft.Json.dll",
                  "AdaptiveLLMContext/AdaptiveLLMContext.dll", "NovelAIEndpoint.dll"):
         shutil.copy2(game / "BepInEx/plugins" / name, plugins)
 shutil.copy2(tests.parent / "bin/Release/netstandard2.1/LocalLLMEndpoint.dll", plugins)
+assert list(plugins.glob("LocalLLMEndpoint*.dll")) == [plugins / "LocalLLMEndpoint.dll"]
 shutil.copy2(tests / "bin/Release/netstandard2.1/RuntimeProbe.dll", plugins)
 
 
@@ -367,8 +367,8 @@ def launch(player):
     subprocess.run(args, cwd=player, env=env, timeout=360, creationflags=subprocess.CREATE_NO_WINDOW)
 
 
-if preview and os.environ.get("SILVERPINE_PROBE_PRIVATE_PLAYER") == "1":
-    # A separate Unity player for UI checks while the main game is in use.
+if (preview or saved) and os.environ.get("SILVERPINE_PROBE_PRIVATE_PLAYER") == "1":
+    # A separate Unity player for UI and startup checks while the main game is in use.
     # Exclude saves, keys, the real plugin directory and bundled model weights.
     with tempfile.TemporaryDirectory(dir=root) as scratch:
         player = Path(scratch)

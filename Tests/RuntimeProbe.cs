@@ -39,6 +39,16 @@ public sealed class RuntimeProbe : BaseUnityPlugin
         try
         {
             for (int i = 0; i < 10; i++) await Task.Yield();
+            const string id = "saelac.silverpine.localllmendpoint";
+            var plugins = BepInEx.Bootstrap.Chainloader.PluginInfos;
+            Require(plugins.TryGetValue(id, out var endpoint) && !plugins.ContainsKey(id + ".tools"),
+                "one Endpoint registration");
+            var assembly = endpoint.Instance.GetType().Assembly;
+            Require(assembly.GetType("Silverpine.LocalLLM.ExtrasWindow") != null &&
+                assembly.GetTypes().Count(t => t.IsDefined(typeof(BepInPlugin), false)) == 1,
+                "Extras bundled in the only Endpoint plugin");
+            Require(assembly.GetName().Version.ToString(3) == endpoint.Metadata.Version.ToString(3),
+                "Endpoint assembly and BepInEx version agree");
             var selector = ___aiProcessingMineButton;
             var panel = selector.transform.parent.Find("Local LLM settings");
             if (Environment.GetEnvironmentVariable("SILVERPINE_PROBE_SAVED") == "1")

@@ -2,21 +2,31 @@
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
     <LangVersion>latest</LangVersion>
-    <Version>1.3.1</Version>
+    <Version>1.3.2</Version>
     <Managed>$(MSBuildProjectDirectory)/../../Silverpine_Data/Managed</Managed>
     <BepInEx>$(MSBuildProjectDirectory)/../../BepInEx</BepInEx>
-    <AssemblySearchPaths>$(AssemblySearchPaths);$(Managed);$(BepInEx)/core</AssemblySearchPaths>
+    <AssemblySearchPaths>$(AssemblySearchPaths);$(Managed);$(BepInEx)/core;$(BepInEx)/plugins/ModdingTools</AssemblySearchPaths>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="Assembly-CSharp;BepInEx;0Harmony;Unity.TextMeshPro;UnityEngine;UnityEngine.CoreModule;UnityEngine.UI;UnityEngine.UIModule;UnityEngine.TextRenderingModule;UnityEngine.InputLegacyModule">
+    <Reference Include="Assembly-CSharp;BepInEx;0Harmony;ModdingTools;Newtonsoft.Json;Unity.TextMeshPro;UnityEngine;UnityEngine.CoreModule;UnityEngine.UI;UnityEngine.UIModule;UnityEngine.TextRenderingModule;UnityEngine.InputLegacyModule">
       <Private>false</Private>
     </Reference>
-    <Compile Remove="Tests/**/*.cs;Tools/**/*.cs" />
+    <Compile Remove="Tests/**/*.cs;Tools/obj/**/*.cs;Tools/bin/**/*.cs" />
   </ItemGroup>
+  <Target Name="GeneratePluginVersion" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <VersionSource>$(IntermediateOutputPath)EndpointVersion.g.cs</VersionSource>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(VersionSource)" Overwrite="true" WriteOnlyWhenDifferent="true"
+      Lines="namespace Silverpine.LocalLLM { internal static class BuildInfo { internal const string Version = &quot;$(Version)&quot;%3B } }" />
+    <ItemGroup>
+      <Compile Include="$(VersionSource)" />
+    </ItemGroup>
+  </Target>
   <Target Name="InstallPlugin" AfterTargets="Build" Condition="'$(SkipPluginInstall)' != 'true'">
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(BepInEx)/plugins/LocalLLMEndpoint" />
   </Target>

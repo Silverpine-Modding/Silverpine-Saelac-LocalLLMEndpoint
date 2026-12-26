@@ -1,8 +1,10 @@
 # Local LLM Endpoint for Silverpine
 
-Version 1.3.1 for Silverpine 1.7.3 and BepInEx 5.
+Version 1.3.2 for Silverpine 1.7.3 and BepInEx 5.
 
-With Silverpine closed, extract the [release ZIP](https://github.com/Silverpine-Modding/Silverpine-Saelac-LocalLLMEndpoint/releases/latest) into the folder containing `Silverpine.exe`. For a manual installation, put `LocalLLMEndpoint.dll` and `LocalLLMEndpoint.Tools.dll` in `BepInEx/plugins/LocalLLMEndpoint/`. The extras menu requires Modding Tools. For a standalone installation without Modding Tools, use just the main DLL. Saved extras stay inactive without the menu plugin.
+Close Silverpine before installing. **Upgrading from the two-DLL release?** Remove the old `LocalLLMEndpoint.Tools.dll` from `BepInEx/plugins/LocalLLMEndpoint/`. Keep the files in `BepInEx/config/` to preserve your settings and dialogue profiles.
+
+Extract the [release ZIP](https://github.com/Silverpine-Modding/Silverpine-Saelac-LocalLLMEndpoint/releases/latest) into the folder containing `Silverpine.exe`, or place just `LocalLLMEndpoint.dll` in `BepInEx/plugins/LocalLLMEndpoint/`. This one plugin includes **Local LLM Extras**. Install [Modding Tools](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases/latest) 1.9.3 or newer to enable its menus. Without that framework the endpoint still works and saved extras stay inactive.
 
 ## Choose a local model
 
@@ -54,6 +56,6 @@ For automatic KoboldCpp unloading, enable **Model Administration** and configure
 
 ## Build and test
 
-With Silverpine closed and Modding Tools installed, run `dotnet build Tools/LocalLLMEndpoint.Tools.csproj -c Release` from this directory. The build installs both DLLs into `BepInEx/plugins/LocalLLMEndpoint`. To build only the standalone endpoint, run `dotnet build LocalLLMEndpoint.csproj -c Release`. Run the game once to create its configuration.
+Building from source requires Modding Tools and its bundled Newtonsoft.Json in `BepInEx/plugins/ModdingTools/`. With Silverpine closed, run `dotnet build LocalLLMEndpoint.csproj -c Release` from this directory. The build installs `LocalLLMEndpoint.dll` into `BepInEx/plugins/LocalLLMEndpoint/`. Run the game once to create its configuration.
 
-For an isolated integration test, build `dotnet build Tests/RuntimeProbe.csproj -c Release`, then run `python Tests/run_probe.py`. The probe starts Silverpine in batch mode with temporary settings and simulated loopback servers. It checks both Modding Tools registrations, prompt placement and persistence, search decisions, provider menus, model discovery, key changes, context changes, dialogue and unloading without loading model weights or performing searches. Pass `--preview` to render the windows, check dropdown text and input selection, and save screenshots in the test directory.
+For an isolated integration test, build `dotnet build Tests/RuntimeProbe.csproj -c Release`, then run `python Tests/run_probe.py`. The probe starts Silverpine in batch mode with temporary settings and simulated loopback servers. It checks the single plugin registration, both Modding Tools menus, prompt placement and persistence, search decisions, provider menus, model discovery, key changes, context changes, dialogue and unloading without loading model weights or performing searches. Pass `--preview` to render the windows, check dropdown text and input selection, and save screenshots in the test directory. Pass `--standalone` to test startup and model recovery without Modding Tools.

@@ -1,4 +1,3 @@
-using Silverpine.ModdingTools;
 using System;
 using TMPro;
 using UnityEngine;
@@ -7,7 +6,7 @@ using UnityEngine.UI;
 
 namespace Silverpine.LocalLLM;
 
-internal sealed class ExtrasWindow : ModToolBehaviour
+internal sealed class ExtrasWindow : MonoBehaviour
 {
     private static readonly Color Paper = new(0.94f, 0.95f, 0.96f);
     private static readonly Color Muted = new(0.70f, 0.76f, 0.81f);
@@ -33,8 +32,18 @@ internal sealed class ExtrasWindow : ModToolBehaviour
     private bool Dirty => saved != null && (prompt.text != saved.Prompt || position != saved.Position
         || search != saved.Search);
 
-    internal void Build()
+    private Action close;
+
+    private void OnDisable()
     {
+        var release = close;
+        close = null;
+        release?.Invoke();
+    }
+
+    internal void Build(Action closeSession)
+    {
+        close = closeSession;
         if (EventSystem.current) EventSystem.current.SetSelectedGameObject(null);
         GetComponent<CanvasScaler>().screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
         gameObject.AddComponent<Image>().color = new Color(0.025f, 0.03f, 0.05f, 0.88f);
@@ -45,7 +54,7 @@ internal sealed class ExtrasWindow : ModToolBehaviour
         panel.sizeDelta = new Vector2(1180, 868);
         panel.GetComponent<Image>().color = new Color(0.115f, 0.137f, 0.165f);
 
-        Label(ExtrasPlugin.Title, 44, 30, 600, 52, 36, Paper);
+        Label(ExtrasMenu.Title, 44, 30, 600, 52, 36, Paper);
         Label("NPC dialogue only", 710, 32, 426, 46, 22, Accent, TextAlignmentOptions.MidlineRight);
         Label("Edit a saved model without switching hosts or loading it into memory.", 44, 84, 1092, 36, 22, Muted);
         for (int i = 0; i < hosts.Length; i++)
@@ -87,7 +96,7 @@ internal sealed class ExtrasWindow : ModToolBehaviour
             Render();
         });
         revert = ActionButton("Revert", 304, 780, 150, () => SelectHost(service));
-        ActionButton("Close", 770, 780, 166, () => FrameworkSession?.Close());
+        ActionButton("Close", 770, 780, 166, () => close?.Invoke());
         apply = ActionButton("Apply", 952, 780, 184, Save);
         apply.image.color = Selected;
         SelectHost(Plugin.Provider.Value);

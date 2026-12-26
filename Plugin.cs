@@ -7,17 +7,15 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using TMPro;
 using UnityEngine;
 
-[assembly: InternalsVisibleTo("LocalLLMEndpoint.Tools")]
-
 namespace Silverpine.LocalLLM;
 
-[BepInPlugin(Id, "Local LLM Endpoint", "1.3.1")]
+[BepInPlugin(Id, "Local LLM Endpoint", BuildInfo.Version)]
+[BepInDependency(Silverpine.ModdingTools.Plugin.PluginGuid, BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency(NovelAI, BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency("renegadex.silverpine.adaptivellmcontext", BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BaseUnityPlugin
@@ -71,6 +69,15 @@ public sealed class Plugin : BaseUnityPlugin
         var description = budget == null ? null : AccessTools.Method(budget, "GetRuntimeModeDescription");
         if (description != null)
             harmony.Patch(description, postfix: new HarmonyMethod(typeof(Plugin), nameof(ContextDescription)));
+        if (BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Silverpine.ModdingTools.Plugin.PluginGuid, out var tools))
+        {
+            if (tools.Metadata.Version >= new Version(1, 9, 3))
+            {
+                try { ExtrasMenu.Register(Logger); }
+                catch (Exception ex) { Logger.LogWarning("Could not register Local LLM Extras. " + ex.GetType().Name); }
+            }
+            else Logger.LogWarning("Local LLM Extras requires Modding Tools 1.9.3 or newer.");
+        }
         Application.quitting += ReleaseAtExit;
         Logger.LogInfo("Local LLM Endpoint loaded.");
     }
